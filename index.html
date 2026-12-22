@@ -691,6 +691,20 @@ body.night .deck-dot.on{box-shadow:none}
 body.night #toast{background:#0b0906;box-shadow:none}
 body.night .video{box-shadow:none}
 body.night.portrait nav{background:rgba(0,0,0,.96)}
+
+/* ===== screen-off resilience: resume sheet, keep-awake, honest notes ===== */
+.pill.reconnecting{color:var(--acc)}
+.pill.reconnecting .dot{background:var(--acc);box-shadow:0 0 10px var(--acc);animation:pulse 1s infinite}
+.note-small{color:var(--dim);font-size:12.5px;font-weight:600;line-height:1.45}
+#keepAwakeBtn.on{color:var(--acc);border-color:rgba(255,170,60,.75);background:rgba(255,150,40,.12)}
+#leaveRoom{margin-top:10px;min-height:38px;padding:6px 16px;border-radius:99px;background:transparent;color:var(--mut);font-size:13.5px}
+#resumeSheet{z-index:90}
+.resume-panel{width:min(460px,100%);text-align:center}
+.resume-panel .resume-ico{font-size:34px;line-height:1}
+#resumeTitle{font-size:20px;font-weight:700;margin:8px 0 4px;overflow:hidden;text-overflow:ellipsis;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+#resumeBtn{width:100%;font-size:23px;font-weight:800;padding:20px;border-radius:18px;margin-top:14px;letter-spacing:.03em}
+#resumeDismiss{margin-top:10px;background:transparent;border:0;color:var(--mut);font-weight:700;min-height:40px;padding:8px 16px}
+body.landscape.short .note-small{font-size:11.5px}
 </style>
 </head>
 <body>
@@ -786,6 +800,7 @@ body.night.portrait nav{background:rgba(0,0,0,.96)}
   <section id="tab-music" class="hide" aria-label="Sync Player music">
     <div class="music-left">
       <p class="status" id="musicStatus">Same song, same second, both phones. Connect first — or play solo.</p>
+      <div class="note-small">🔒 Screen lock: iPhone Safari pauses YouTube audio when the screen locks — no website can stop that. This dashboard auto-reconnects + resyncs on unlock so nothing is cancelled; “Keep screen on” avoids the pause entirely.</div>
       <div class="video" id="boxNote">Type a song name and tap Search — the player and 🔊 Sound ON button appear here in the Music tab, and sound keeps playing when you switch back to Ride.</div>
       <p id="songTitle"></p>
       <div class="card seek-card" aria-label="Seek and volume">
@@ -833,6 +848,8 @@ body.night.portrait nav{background:rgba(0,0,0,.96)}
         <div>Delay this phone: <b id="ov">0</b> ms <small>— early? slide right · late? slide left</small></div>
         <input type="range" id="off" min="-300" max="300" step="5" value="0" aria-label="Delay this phone in milliseconds">
       </div>
+      <button id="keepAwakeBtn" aria-pressed="false" aria-label="Keep screen on while riding so music and sync do not pause">☀ Keep screen on: OFF</button>
+      <div class="note-small" style="text-align:center">ON = screen stays awake while riding (uses more battery) — the reliable way to keep music + sync running.</div>
     </div>
   </section>
 
@@ -875,6 +892,7 @@ body.night.portrait nav{background:rgba(0,0,0,.96)}
         <small>Room code — enter it on the other phone:</small>
         <div class="code num" id="code">----</div>
         <div id="roomState" style="font-weight:700;color:var(--mut)">Waiting for the other phone…</div>
+        <button id="leaveRoom">Leave room</button>
       </div>
     </div>
     <div class="card connect-right">
@@ -885,6 +903,7 @@ body.night.portrait nav{background:rgba(0,0,0,.96)}
         <li>Open this dashboard on both, create + join the room — music, timers and ride start now sync.</li>
       </ol>
       <small>Speedometer, clock, timers and distance work offline once the page is loaded. Only sync + YouTube music need internet.</small>
+      <div class="note-small" style="margin-top:8px">🔒 Locked your phone or closed the app? Your room, queue, song and ride are saved on this phone and auto-reconnect + resync when you come back — nothing gets cancelled. On iPhone, locking pauses YouTube audio (Safari rule); turn on “Keep screen on” in Music to avoid that pause.</div>
       <div class="signal-wrap">
         <b>Quick signals</b>
         <div class="signal-row" aria-label="Quick signals to partner">
@@ -999,6 +1018,16 @@ body.night.portrait nav{background:rgba(0,0,0,.96)}
         <button id="shareNow" class="main" style="font-size:16px;padding:13px">Share…</button>
         <button id="shareDownload" style="font-size:16px;padding:13px">⬇ Download PNG</button>
       </div>
+    </div>
+  </div>
+
+  <div id="resumeSheet" class="overlay hide" role="alertdialog" aria-label="Resume music and sync">
+    <div class="panel resume-panel">
+      <div class="resume-ico" aria-hidden="true">🎵</div>
+      <div id="resumeTitle">Your song</div>
+      <p class="status" id="resumeMsg">Nothing was cancelled — your room, queue and ride are saved.</p>
+      <button id="resumeBtn" class="main">▶ Resume</button>
+      <button id="resumeDismiss">Not now</button>
     </div>
   </div>
 
@@ -1235,18 +1264,30 @@ function setGauge(kmh){$("arcFg").setAttribute("d",arcPath(kmh/MAXV))}
 
 /* ================= peer connection (shared by everything) ================= */
 var peer=null,isHost=false,conns=[],hostConn=null,delta=0,bestRtt=1e9,pingTimer=null,roomCode=null,approvedByHost=false;
+/* screen-off resilience state */
+var reconnecting=false,reconnectTimer=null,reconnectAttempt=0,wantRoom=false,pingLoopTimer=null;
+var curTitle="",intendedPlaying=false,playAnchor={pos:0,at:0,playing:false},scheduledPlayAt=0,guestWasApproved=false,restoringSession=false;
+var deviceId="";
+try{
+  deviceId=localStorage.getItem("cdDeviceId")||"";
+  if(!deviceId){deviceId="d"+Math.random().toString(36).slice(2,10)+Date.now().toString(36);localStorage.setItem("cdDeviceId",deviceId)}
+}catch(e){deviceId="d"+Math.random().toString(36).slice(2,10)}
+var approvedDevices=[];
+try{approvedDevices=JSON.parse(localStorage.getItem("cdApprovedDevices")||"[]");if(!Array.isArray(approvedDevices))approvedDevices=[]}catch(e){approvedDevices=[]}
 function sharedNow(){return Date.now()+delta}
 function connected(){return isHost?conns.some(function(c){return c.open&&c._approved}):!!(hostConn&&hostConn.open&&approvedByHost)}
 function phoneCount(){return isHost?conns.filter(function(c){return c.open&&c._approved}).length+1:(hostConn&&hostConn.open&&approvedByHost?2:1)}
 
 function setConnUI(){
   var n=phoneCount(),pill=$("connPill");
-  if(n>1){pill.className="pill on";$("connText").textContent=n+" phones connected"}
+  if(n>1){reconnecting=false;reconnectAttempt=0;pill.className="pill on";$("connText").textContent=n+" phones connected"}
+  else if(reconnecting&&roomCode){pill.className="pill solo reconnecting";$("connText").textContent="Reconnecting…"}
   else if(roomCode){pill.className="pill solo";$("connText").textContent="Room "+roomCode+" · waiting"}
   else{pill.className="pill solo";$("connText").textContent="Solo"}
   if(roomCode){
-    $("roomState").textContent=n>1?"✅ Both phones connected — ride, timers & music sync together.":"Waiting for the other phone…";
-    $("roomState").style.color=n>1?"var(--good)":"var(--mut)";
+    $("roomState").textContent=n>1?"✅ Both phones connected — ride, timers & music sync together."
+      :(reconnecting?"↻ Reconnecting to room "+roomCode+"… nothing is cancelled.":"Waiting for the other phone…");
+    $("roomState").style.color=n>1?"var(--good)":(reconnecting?"var(--acc)":"var(--mut)");
   }
   if(n>1){
     $("partnerName").textContent="Partner connected";
@@ -1254,8 +1295,8 @@ function setConnUI(){
     $("partnerBox").classList.add("live");
     $("partnerStats").classList.remove("hide");
   }else{
-    $("partnerName").textContent=roomCode?"Waiting for partner…":"Riding solo";
-    $("partnerSub").textContent=roomCode?"Share code "+roomCode+" with the other phone.":"Connect to see partner speed + gap.";
+    $("partnerName").textContent=roomCode?(reconnecting?"Reconnecting…":"Waiting for partner…"):"Riding solo";
+    $("partnerSub").textContent=roomCode?(reconnecting?"Auto-reconnecting — ride, queue & song are saved.":"Share code "+roomCode+" with the other phone."):"Connect to see partner speed + gap.";
     $("partnerBox").classList.remove("live");
     $("partnerStats").classList.add("hide");
   }
@@ -1266,9 +1307,9 @@ function musicStatus(t){$("musicStatus").textContent=t} /* plain text only: peer
 /* message types that get applied locally and relayed to the other phone */
 var RELAY={load:1,play:1,pause:1,seek:1,volume:1,ride:1,timer:1,telemetry:1,signal:1,queue:1,race:1};
 function applyMsg(d){
-  if(d.type==="load")loadVideo(String(d.id),d.title);
+  if(d.type==="load"){if(d.title)curTitle=String(d.title);loadVideo(String(d.id),d.title)}
   else if(d.type==="play")schedulePlay(d.t,d.p);
-  else if(d.type==="pause"){clearPlayTimers();ytCmd("pauseVideo");musicStatus("Paused on both phones.")}
+  else if(d.type==="pause"){intendedPlaying=false;playAnchor={pos:pos,at:Date.now(),playing:false};clearPlayTimers();ytCmd("pauseVideo");musicStatus("Paused on both phones.");hideResume()}
   else if(d.type==="seek")applySeek(d);
   else if(d.type==="volume")applyVolume(d);
   else if(d.type==="ride")applyRide(d);
@@ -1287,17 +1328,33 @@ function send(msg){
 function onData(d,from){
   if(!d||!d.type)return;
   if(d.type==="approved"&&!isHost){
-    approvedByHost=true;setConnUI();startPings();
-    connStatus("✅ Host allowed you in. Syncing clocks…");
+    var wasReconnect=guestWasApproved;
+    approvedByHost=true;guestWasApproved=true;reconnecting=false;reconnectAttempt=0;
+    setConnUI();startPings();ensurePingLoop();
+    connStatus(wasReconnect?"✅ Reconnected — resyncing song, queue & ride…":"✅ Host allowed you in. Syncing clocks…");
+    if(wasReconnect)toast("✅ Reconnected — nothing cancelled");
+    setTimeout(requestState,800);
     setTimeout(function(){if(connected())connStatus("✅ Connected and clock-matched. Ride, timers & music sync together.")},2500);
+    saveSession();
     return;
   }
   if(d.type==="denied"&&!isHost){
-    approvedByHost=false;
+    approvedByHost=false;wantRoom=false;reconnecting=false;clearTimeout(reconnectTimer);reconnectTimer=null;
+    roomCode=null;$("roomBox").classList.add("hide");$("lobby").classList.remove("hide");
+    setConnUI();
     connStatus("🚫 The host denied the join. Check you're joining your partner's room.");
+    saveSession();
+    return;
+  }
+  if(d.type==="hello"&&isHost&&from){
+    from._deviceId=String(d.deviceId||"");
+    if(from._deviceId&&approvedDevices.indexOf(from._deviceId)>=0)approveConn(from,true);
+    else if(!from._approved&&!from._joinShown){from._joinShown=true;requestJoin(from)}
     return;
   }
   if(isHost&&from&&!from._approved)return; /* nothing flows until host allows */
+  if(d.type==="state-req"){sendFullState(from);return}
+  if(d.type==="state"){applyState(d);return}
   if(d.type==="ping"&&isHost){from.send({type:"pong",c0:d.c0,h:Date.now()});return}
   if(d.type==="count"){setConnUI();return}
   if(d.type==="pong"&&!isHost){
@@ -1309,6 +1366,12 @@ function onData(d,from){
     applyMsg(d);
     if(isHost)conns.forEach(function(c){if(c!==from&&c.open&&c._approved)c.send(d)});
   }
+}
+function ensurePingLoop(){
+  if(pingLoopTimer)return;
+  pingLoopTimer=setInterval(function(){
+    if(!isHost&&hostConn&&hostConn.open&&approvedByHost)startPings();
+  },30000);
 }
 function startPings(){
   var n=0;bestRtt=1e9;clearInterval(pingTimer);
@@ -1323,7 +1386,7 @@ function broadcastCount(){
   conns.forEach(function(c){if(c.open&&c._approved)c.send({type:"count",n:n})});
 }
 function showRoom(code){
-  roomCode=code;
+  roomCode=code;wantRoom=true;
   $("lobby").classList.add("hide");
   $("roomBox").classList.remove("hide");
   $("code").textContent=code;
@@ -1333,52 +1396,240 @@ function peerUnavailable(){
   connStatus("⚠️ Couldn't reach the connection service. Check internet — on a ride, join your friend's <b>hotspot</b> first. Solo dashboard still works.");
 }
 
-$("create").addEventListener("click",function(){
-  if(typeof Peer==="undefined"){peerUnavailable();return}
-  connStatus("Creating room…");
-  (function make(){
-    var code=String(Math.floor(1000+Math.random()*9000));
-    peer=new Peer("syncplay-"+code);
-    peer.on("open",function(){
-      isHost=true;showRoom(code);
-      connStatus("Room ready. Enter code <b>"+code+"</b> on the other phone.");
+/* ---- auto-reconnect + full-state resync ----
+   Locking the phone / closing the app drops the PeerJS socket. Instead of
+   falling back to solo, both phones keep their room code + role (saved in
+   localStorage) and rejoin the SAME room with backoff. A previously approved
+   partner device is auto-allowed on reconnect (hello + device id), and the
+   returning phone asks for full state (song/position/queue/ride/timer) and
+   aligns to it exactly. */
+function scheduleReconnect(){
+  if(!wantRoom||!roomCode||reconnectTimer)return;
+  reconnecting=true;setConnUI();
+  var delay=Math.min(15000,1000*Math.pow(2,Math.min(reconnectAttempt,4)));
+  reconnectAttempt++;
+  reconnectTimer=setTimeout(function(){reconnectTimer=null;reconnectNow()},delay);
+}
+function reconnectNow(){
+  if(!wantRoom||!roomCode)return;
+  if(typeof Peer==="undefined"){peerUnavailable();scheduleReconnect();return}
+  if(peer&&!peer.destroyed&&peer.disconnected){
+    try{peer.reconnect()}catch(e){}
+    reconnectTimer=setTimeout(function(){
+      reconnectTimer=null;
+      if(connected()){reconnecting=false;setConnUI();return}
+      if(peer&&peer.disconnected){
+        try{peer.destroy()}catch(e){}peer=null;hostConn=null;approvedByHost=false;
+        if(isHost)startHost(roomCode,false);else startGuest(roomCode,false);
+      }else if(!connected())scheduleReconnect();
+    },3000);
+    return;
+  }
+  if(connected()){reconnecting=false;setConnUI();return}
+  reconnecting=true;setConnUI();
+  if(isHost){
+    if(peer&&!peer.destroyed&&peer.open){reconnecting=false;setConnUI();return} /* room is up; partner rejoins us */
+    try{if(peer)peer.destroy()}catch(e){}peer=null;
+    startHost(roomCode,false);
+  }else{
+    try{if(peer)peer.destroy()}catch(e){}peer=null;hostConn=null;approvedByHost=false;
+    startGuest(roomCode,false);
+  }
+}
+function sendFullState(c){
+  if(!c||!c.open)return;
+  try{
+    c.send({type:"state",at:sharedNow(),vid:vid||"",title:curTitle||"",
+      pos:expectedPos(),playing:!!intendedPlaying,queue:queue,volume:volume,
+      ride:{running:rideState.running,base:rideState.base,startedAt:rideState.startedAt},
+      timer:{duration:timerState.duration,remaining:timerRemaining(),
+             running:timerState.running,endsAt:timerState.endsAt}});
+  }catch(e){}
+}
+function requestState(){
+  if(!connected())return;
+  if(isHost){
+    var c=conns.filter(function(x){return x.open&&x._approved})[0];
+    if(c)c.send({type:"state-req"});
+  }else if(hostConn&&hostConn.open){
+    hostConn.send({type:"state-req"});
+  }
+}
+function applyState(d){
+  if(!d)return;
+  if(Array.isArray(d.queue)&&d.queue.length)applyQueue({queue:d.queue});
+  if(typeof d.volume==="number")applyVolume({v:d.volume});
+  if(d.ride&&(d.ride.running||(+d.ride.base||0)>0))
+    applyRide({type:"ride",running:!!d.ride.running,base:+d.ride.base||0,startedAt:+d.ride.startedAt||0});
+  if(d.timer&&(d.timer.running||(+d.timer.remaining||0)!==(+d.timer.duration||0)))
+    applyTimer({duration:+d.timer.duration||timerState.duration,remaining:+d.timer.remaining||0,
+                running:!!d.timer.running,endsAt:+d.timer.endsAt||0});
+  if(d.vid&&/^[\w-]{11}$/.test(String(d.vid))){
+    var target=Math.max(0,+d.pos||0);
+    if(d.playing&&d.at)target+=Math.max(0,(sharedNow()-(+d.at))/1000);
+    if(d.title)curTitle=String(d.title);
+    if(String(d.vid)!==vid)loadVideo(String(d.vid),d.title||"");
+    intendedPlaying=!!d.playing;
+    if(d.playing&&ytState===1&&Math.abs(pos-target)<2.5){
+      playAnchor={pos:pos,at:Date.now(),playing:true};
+      hideResume();
+    }else if(d.playing){
+      scheduledPlayAt=sharedNow()+3000;
+      playAnchor={pos:target+3,at:Date.now()+3000,playing:true};
+      schedulePlay(scheduledPlayAt,target+3);
+      checkResumeSoon(6500);
+    }else{
+      clearPlayTimers();pos=target;
+      playAnchor={pos:target,at:Date.now(),playing:false};
+      ytCmd("seekTo",[target,true]);ytCmd("pauseVideo");
+      setTimeout(function(){ytCmd("seekTo",[target,true]);ytCmd("pauseVideo")},1300);
+      hideResume();
+    }
+    updateSeekUI(target);
+  }
+  reconnecting=false;reconnectAttempt=0;setConnUI();
+  connStatus("✅ Connected and resynced — song, queue & ride match both phones.");
+  saveSession();
+}
+function approveConn(c,auto){
+  if(!c||c._approved)return;
+  c._approved=true;clearTimeout(c._joinTimer);
+  $("joinReq").classList.add("hide");
+  if(pendingConn===c)pendingConn=null;
+  if(c._deviceId&&approvedDevices.indexOf(c._deviceId)<0){
+    approvedDevices.push(c._deviceId);
+    approvedDevices=approvedDevices.slice(-4);
+    try{localStorage.setItem("cdApprovedDevices",JSON.stringify(approvedDevices))}catch(e){}
+  }
+  try{c.send({type:"approved"})}catch(e){}
+  sendFullState(c);
+  if(raceState.phase!=="idle"&&c.open)
+    c.send({type:"race",action:"start",target:raceState.target,goAt:raceState.goAt});
+  broadcastCount();
+  connStatus(auto?"✅ Partner reconnected — everything resynced.":"✅ Partner joined. Everything syncs now.");
+  toast(auto?"✅ Partner reconnected":"✅ Partner connected");
+  reconnecting=false;setConnUI();saveSession();
+}
+function startHost(code,freshCreate){
+  isHost=true;showRoom(code);
+  if(typeof Peer==="undefined"){peerUnavailable();scheduleReconnect();return}
+  if(peer&&!peer.destroyed&&peer.id==="syncplay-"+code){
+    if(peer.disconnected){try{peer.reconnect()}catch(e){}}
+    return;
+  }
+  connStatus(reconnecting?"↻ Reconnecting to room <b>"+code+"</b>…":"Creating room…");
+  try{if(peer&&!peer.destroyed)peer.destroy()}catch(e){}
+  peer=new Peer("syncplay-"+code);
+  peer.on("open",function(){
+    isHost=true;reconnecting=false;reconnectAttempt=0;showRoom(code);setConnUI();
+    connStatus("Room ready. Enter code <b>"+code+"</b> on the other phone.");
+    saveSession();
+  });
+  peer.on("connection",function(c){
+    conns.push(c);
+    c._joinTimer=setTimeout(function(){
+      if(!c._approved&&!c._joinShown){c._joinShown=true;requestJoin(c)}
+    },1800);
+    c.on("data",function(d){onData(d,c)});
+    c.on("close",function(){
+      clearTimeout(c._joinTimer);
+      var wasApproved=c._approved;
+      conns=conns.filter(function(x){return x!==c});broadcastCount();
+      if(wantRoom&&wasApproved&&!connected())
+        connStatus("Partner disconnected — room stays open and they auto-reconnect. Nothing is cancelled.");
     });
-    peer.on("connection",function(c){
-      conns.push(c);
-      c.on("open",function(){requestJoin(c)});
-      c.on("data",function(d){onData(d,c)});
-      c.on("close",function(){conns=conns.filter(function(x){return x!==c});broadcastCount()});
+    c.on("error",function(){
+      conns=conns.filter(function(x){return x!==c});broadcastCount();
     });
-    peer.on("error",function(e){
-      if(e.type==="unavailable-id")make();
-      else if(e.type==="network"||e.type==="server-error")peerUnavailable();
-      else connStatus("Connection problem: "+e.type);
-    });
-  })();
-});
-$("join").addEventListener("click",function(){
-  var code=$("joincode").value.trim();
-  if(!/^\d{4}$/.test(code)){connStatus("Enter the 4-digit code from the other phone.");return}
-  if(typeof Peer==="undefined"){peerUnavailable();return}
-  connStatus("Joining room "+code+"…");
+  });
+  peer.on("disconnected",function(){
+    if(wantRoom){connStatus("↻ Connection dropped — reconnecting automatically…");scheduleReconnect()}
+  });
+  peer.on("error",function(e){
+    if(e.type==="unavailable-id"&&freshCreate){
+      startHost(String(Math.floor(1000+Math.random()*9000)),true);
+    }else if(wantRoom){
+      connStatus("↻ Room connection problem ("+e.type+") — retrying automatically, same code "+code+"…");
+      scheduleReconnect();
+    }else if(e.type==="network"||e.type==="server-error")peerUnavailable();
+    else connStatus("Connection problem: "+e.type);
+  });
+}
+function startGuest(code){
+  isHost=false;showRoom(code);
+  if(typeof Peer==="undefined"){peerUnavailable();scheduleReconnect();return}
+  connStatus(reconnecting?"↻ Reconnecting to room "+code+"… nothing is cancelled.":"Joining room "+code+"…");
+  try{if(peer&&!peer.destroyed)peer.destroy()}catch(e){}
   peer=new Peer();
   peer.on("open",function(){
     var c=peer.connect("syncplay-"+code,{reliable:true});
     c.on("open",function(){
-      hostConn=c;approvedByHost=false;showRoom(code);
-      $("roomState").textContent="Waiting for the host to tap Allow…";
-      connStatus("⏳ Asking the host to let you in — they tap <b>Allow partner</b> on their phone.");
-      setInterval(startPings,30000);
+      hostConn=c;approvedByHost=false;showRoom(code);ensurePingLoop();
+      try{c.send({type:"hello",deviceId:deviceId})}catch(e){}
+      $("roomState").textContent=guestWasApproved?"Reconnecting — resyncing…":"Waiting for the host to tap Allow…";
+      connStatus(guestWasApproved
+        ?"↻ Reconnected to the room — resyncing song, queue & ride…"
+        :"⏳ Asking the host to let you in — they tap <b>Allow partner</b> on their phone.");
+      setTimeout(function(){
+        if(wantRoom&&hostConn===c&&!approvedByHost&&guestWasApproved)scheduleReconnect();
+      },12000);
     });
     c.on("data",function(d){onData(d,c)});
-    c.on("close",function(){hostConn=null;approvedByHost=false;setConnUI();connStatus("Disconnected from the other phone. Solo mode continues.")});
-    setTimeout(function(){if(!hostConn)connStatus("Can't find that room. Check the code — and that both phones have internet (hotspot).")},8000);
+    c.on("close",function(){
+      if(hostConn===c){hostConn=null;approvedByHost=false}
+      if(wantRoom){
+        connStatus("↻ Connection lost — reconnecting automatically… nothing is cancelled.");
+        scheduleReconnect();
+      }else{setConnUI();connStatus("Disconnected from the other phone. Solo mode continues.")}
+    });
+    c.on("error",function(){if(wantRoom)scheduleReconnect()});
+    try{
+      if(c.peerConnection)c.peerConnection.addEventListener("iceconnectionstatechange",function(){
+        if(c.peerConnection.iceConnectionState==="failed"&&wantRoom)scheduleReconnect();
+      });
+    }catch(e){}
+    setTimeout(function(){
+      if(wantRoom&&!hostConn){
+        connStatus("↻ Room "+code+" not reachable yet — retrying automatically. Check both phones have internet (hotspot).");
+        scheduleReconnect();
+      }
+    },8000);
+  });
+  peer.on("disconnected",function(){
+    if(wantRoom){connStatus("↻ Connection dropped — reconnecting automatically…");scheduleReconnect()}
   });
   peer.on("error",function(e){
-    if(e.type==="peer-unavailable")connStatus("Can't find that room. Check the code — and that both phones have internet (hotspot).");
+    if(wantRoom){
+      connStatus(e.type==="peer-unavailable"
+        ?"↻ Room "+code+" not found yet — retrying automatically (host may still be reopening the app)…"
+        :"↻ Connection problem ("+e.type+") — retrying automatically…");
+      scheduleReconnect();
+    }else if(e.type==="peer-unavailable")connStatus("Can't find that room. Check the code — and that both phones have internet (hotspot).");
     else if(e.type==="network"||e.type==="server-error")peerUnavailable();
     else connStatus("Connection problem: "+e.type);
   });
+}
+$("create").addEventListener("click",function(){
+  reconnecting=false;reconnectAttempt=0;guestWasApproved=false;
+  startHost(String(Math.floor(1000+Math.random()*9000)),true);
+});
+$("join").addEventListener("click",function(){
+  var code=$("joincode").value.trim();
+  if(!/^\d{4}$/.test(code)){connStatus("Enter the 4-digit code from the other phone.");return}
+  reconnecting=false;reconnectAttempt=0;
+  if(code!==roomCode)guestWasApproved=false;
+  startGuest(code);
+});
+$("leaveRoom").addEventListener("click",function(){
+  wantRoom=false;reconnecting=false;reconnectAttempt=0;
+  clearTimeout(reconnectTimer);reconnectTimer=null;
+  roomCode=null;isHost=false;approvedByHost=false;guestWasApproved=false;
+  conns=[];hostConn=null;
+  try{if(peer)peer.destroy()}catch(e){}peer=null;
+  $("roomBox").classList.add("hide");$("lobby").classList.remove("hide");
+  setConnUI();
+  connStatus("Left the room. Create or join again anytime — your song, queue & ride stay saved on this phone.");
+  saveSession();
 });
 
 /* ================= GPS + ride ================= */
@@ -1431,19 +1682,24 @@ $("resetBtn").addEventListener("click",function(){
   send({type:"ride",running:false,base:0,startedAt:0,reset:true});
 });
 
+var keepScreenOn=false;
+try{keepScreenOn=localStorage.getItem("cdKeepAwake")==="1"}catch(e){}
+function wantWakeLock(){return keepScreenOn||rideState.running||raceState.phase!=="idle"}
 function requestWakeLock(){
   try{
-    if(navigator.wakeLock&&!wakeLock){
+    if(!wantWakeLock())return;
+    if(navigator.wakeLock&&!wakeLock&&document.visibilityState==="visible"){
       navigator.wakeLock.request("screen").then(function(w){
         wakeLock=w;w.addEventListener("release",function(){wakeLock=null});
       }).catch(function(){});
     }
   }catch(e){}
 }
-function releaseWakeLock(){try{if(wakeLock)wakeLock.release()}catch(e){}wakeLock=null}
-document.addEventListener("visibilitychange",function(){
-  if(document.visibilityState==="visible"&&rideState.running)requestWakeLock();
-});
+function releaseWakeLock(){
+  if(keepScreenOn)return; /* toggle owns the lock */
+  try{if(wakeLock)wakeLock.release()}catch(e){}wakeLock=null;
+}
+function forceReleaseWakeLock(){try{if(wakeLock)wakeLock.release()}catch(e){}wakeLock=null}
 
 function haversine(a,b){
   var R=6371000,dLat=(b.lat-a.lat)*Math.PI/180,dLon=(b.lon-a.lon)*Math.PI/180;
@@ -1493,7 +1749,7 @@ function onFix(pos){
       if(rideState.running&&acc<35&&d>Math.max(2.5,acc*0.4)&&segKmh<90){
         distM+=d;lastPoint=pt;
       }else if(d>60){lastPoint=pt}
-    }
+    }else if(dt>=15){lastPoint=pt} /* was locked/suspended: re-anchor, no teleport distance */
   }else{lastPoint=pt}
   lastFixAt=Date.now();
   if(rawKmh!==null&&rawKmh<120){
@@ -1732,6 +1988,9 @@ function applySeek(d){
   clearPlayTimers();
   var target=Math.max(0,+d.p||0);
   var delay=(+d.at-sharedNow())+offset;
+  intendedPlaying=!!d.playing;
+  scheduledPlayAt=+d.at||0;
+  playAnchor={pos:target,at:Date.now()+Math.max(0,delay),playing:!!d.playing};
   pos=target;updateSeekUI(target);
   if(delay<200){
     ytCmd("seekTo",[target+(d.playing?Math.max(0,-delay)/1000:0),true]);
@@ -1787,7 +2046,20 @@ window.addEventListener("message",function(e){
   if(d&&d.event==="infoDelivery"&&d.info){
     if(typeof d.info.currentTime==="number")pos=d.info.currentTime;
     if(typeof d.info.duration==="number"&&d.info.duration>0)duration=d.info.duration;
-    if(typeof d.info.playerState==="number")ytState=d.info.playerState;
+    if(typeof d.info.playerState==="number"){
+      ytState=d.info.playerState;
+      if(ytState===1){
+        intendedPlaying=true;
+        if(typeof d.info.currentTime==="number")
+          playAnchor={pos:d.info.currentTime,at:Date.now(),playing:true};
+        hideResume();
+      }else if(ytState===2&&document.visibilityState==="visible"&&Date.now()>scheduledPlayAt+1500){
+        /* visible pause (user / partner) — but never treat a lock-screen
+           system pause as cancelling the song */
+        intendedPlaying=false;
+        playAnchor={pos:pos,at:Date.now(),playing:false};
+      }
+    }
     if(typeof d.info.muted==="boolean")ytMuted=d.info.muted;
     if(typeof d.info.volume==="number")ytVolume=d.info.volume;
     if(d.info.playerState===0)onSongEnded();
@@ -1814,7 +2086,7 @@ function parseId(t){
   return /^[\w-]{11}$/.test(t)?t:null;
 }
 function loadVideo(id,title){
-  if(title)$("songTitle").textContent="🎵 "+title;
+  if(title){curTitle=String(title);$("songTitle").textContent="🎵 "+title}
   if(!/^[\w-]{11}$/.test(id)||id===vid)return;
   vid=id;pos=0;duration=0;ytState=-1;started=false;soundWarned=false;updateSeekUI(0);
   document.body.classList.add("player-on");
@@ -1839,6 +2111,7 @@ function loadVideo(id,title){
     box.appendChild(f);
   }
   musicStatus("Song loaded. Tap 🔊 Sound ON below once on this phone, then Play.");
+  updateMediaSession();saveSession();
 }
 function updateSoundBtn(state){
   var b=$("soundBtn");if(!b)return;
@@ -1854,6 +2127,7 @@ function updateSoundBtn(state){
 $("soundBtn").addEventListener("click",function(){
   /* synchronous inside the tap: this is what iOS accepts */
   if(volume===0)send({type:"volume",v:100});
+  intendedPlaying=true;playAnchor={pos:pos,at:Date.now(),playing:true};hideResume();
   unlockAudio(true);started=true;
   setTimeout(function(){unlockAudio(false)},400);
   musicStatus("🔊 Sound on. If it's still silent, check the phone's silent switch + volume.");
@@ -1864,6 +2138,8 @@ function clearPlayTimers(){
 }
 function schedulePlay(t,p){
   clearPlayTimers();
+  intendedPlaying=true;scheduledPlayAt=t;
+  playAnchor={pos:Math.max(0,+p||0),at:(t-delta)+offset,playing:true};
   var wait=(t-delta)+offset-Date.now();
   if(wait<900){
     ytCmd("seekTo",[Math.max(0,p+Math.max(0,-wait)/1000),true]);
@@ -1961,7 +2237,7 @@ $("url").addEventListener("keydown",function(e){if(e.key==="Enter")$("load").cli
 $("ready").addEventListener("click",function(){
   if(!vid){musicStatus("Load a song first.");return}
   unlockAudio(true); /* unmute + full volume + play, inside the tap */
-  setTimeout(function(){ytCmd("pauseVideo");ytCmd("seekTo",[0,true]);unlockAudio(false);musicStatus("This phone is ready — sound unlocked. ✅")},600);
+  setTimeout(function(){intendedPlaying=false;playAnchor={pos:0,at:Date.now(),playing:false};ytCmd("pauseVideo");ytCmd("seekTo",[0,true]);unlockAudio(false);musicStatus("This phone is ready — sound unlocked. ✅")},600);
 });
 function startAll(){
   if(!vid){musicStatus("Load a song first.");return}
@@ -1976,6 +2252,7 @@ $("pause").addEventListener("click",function(){unlockAudio(false);send({type:"pa
 /* ================= host join approval ================= */
 var pendingConn=null;
 function requestJoin(c){
+  if(c._approved)return;
   pendingConn=c;
   $("joinReq").classList.remove("hide");
   beep();
@@ -1985,17 +2262,7 @@ $("joinAllow").addEventListener("click",function(){
   $("joinReq").classList.add("hide");
   var c=pendingConn;pendingConn=null;
   if(!c||!c.open)return;
-  c._approved=true;
-  c.send({type:"approved"});
-  if(vid)c.send({type:"load",id:vid});
-  c.send({type:"volume",v:volume});
-  if(rideState.running||rideState.base>0)c.send(rideMsg());
-  if(timerState.running||timerState.remaining!==timerState.duration)c.send(timerMsg());
-  if(queue.length)c.send({type:"queue",queue:queue});
-  if(raceState.phase!=="idle")c.send({type:"race",action:"start",target:raceState.target,goAt:raceState.goAt});
-  broadcastCount();
-  connStatus("✅ Partner joined. Everything syncs now.");
-  toast("✅ Partner connected");
+  approveConn(c,false); /* remembers this device: future reconnects auto-allow + resync */
 });
 $("joinDeny").addEventListener("click",function(){
   $("joinReq").classList.add("hide");
@@ -2128,6 +2395,7 @@ function advanceQueue(manual){
   if(!queue.length){
     musicStatus(manual?"Queue is empty — add a song first.":"Song finished. Queue is empty 🎶");
     if(manual)toast("Queue is empty — add a song first.");
+    else{intendedPlaying=false;playAnchor={pos:pos,at:Date.now(),playing:false};if(connected())send({type:"pause"})}
     return;
   }
   lastAdvanceAt=Date.now();
@@ -2736,7 +3004,7 @@ function updateWidgets(){
   var next=queue.length?("Up next: "+(queue[0].title||"YouTube video")+(queue.length>1?" · +"+(queue.length-1)+" more":"")):"Queue empty — add the next banger 🎶";
   var d=new Date(),h=d.getHours(),ap=h>=12?"PM":"AM";h=h%12||12;
   var clockTxt=h+":"+pad(d.getMinutes());
-  var connTxt=connected()?(phoneCount()+" phones connected"):(roomCode?("Room "+roomCode+" · waiting"):"Solo");
+  var connTxt=connected()?(phoneCount()+" phones connected"):(reconnecting&&roomCode?"Reconnecting…":(roomCode?("Room "+roomCode+" · waiting"):"Solo"));
   var raceTarget=raceState.target||2000,me=myRaceDist();
   document.querySelectorAll(".slide").forEach(function(sl){
     sl.classList.toggle("playing",npPlaying);
@@ -2865,6 +3133,287 @@ document.querySelectorAll("#custL,#custR").forEach(function(box){
   });
 });
 renderDecks();
+
+/* ================= screen-off resilience =================
+   Honest platform limit: iPhone Safari pauses YouTube audio on lock and
+   suspends JS/GPS/websockets; no web page can keep it truly playing in the
+   background. What this layer guarantees instead: NOTHING IS CANCELLED.
+   Session (room+role, queue, song+position+intent, ride, timer) is saved
+   continuously; on unlock/reopen the room auto-reconnects, clocks re-sync,
+   playback state is pulled from the partner (or the saved anchor solo) and
+   resumed at the exact second — with one big Resume tap if iOS needs a
+   gesture to restart sound. "Keep screen on" avoids the pause entirely. */
+var resumeTimer=null,userGestured=false,lastReturnAt=0;
+function expectedPos(){
+  if(!vid)return pos;
+  if(intendedPlaying&&playAnchor.at)
+    return Math.max(0,playAnchor.pos+(Date.now()-playAnchor.at)/1000);
+  return Math.max(0,pos);
+}
+function saveSession(){
+  if(restoringSession)return;
+  try{
+    localStorage.setItem("cdSessionV1",JSON.stringify({
+      v:1,savedAt:Date.now(),
+      roomCode:wantRoom?roomCode:null,isHost:isHost,guestWasApproved:guestWasApproved,
+      queue:queue,vid:vid||"",title:curTitle||"",pos:expectedPos(),
+      playing:!!intendedPlaying,anchor:playAnchor,scheduledPlayAt:scheduledPlayAt||0,
+      volume:volume,
+      ride:{running:rideState.running,base:rideState.base,startedAt:rideState.startedAt,
+            elapsed:rideElapsed(),distM:distM,maxKmh:maxKmh,autoOn:autoOn,
+            autoPausedTotal:autoPausedTotal,splits:splits,nextSplitM:nextSplitM,
+            lastSplitElapsed:lastSplitElapsed},
+      timer:{duration:timerState.duration,remaining:timerRemaining(),
+             running:timerState.running,endsAt:timerState.endsAt},
+      keepScreenOn:keepScreenOn
+    }));
+  }catch(e){}
+}
+function showResume(msg){
+  if(!vid)return;
+  $("resumeTitle").textContent=curTitle||"Your song";
+  if(msg)$("resumeMsg").textContent=msg;
+  $("resumeSheet").classList.remove("hide");
+}
+function hideResume(){
+  var el=$("resumeSheet");if(el)el.classList.add("hide");
+}
+function checkResumeSoon(ms){
+  clearTimeout(resumeTimer);
+  resumeTimer=setTimeout(function(){
+    if(!intendedPlaying||!vid||ytState===1){hideResume();return}
+    if(document.visibilityState!=="visible")return;
+    if(Date.now()<scheduledPlayAt+1500){checkResumeSoon(scheduledPlayAt+1800-Date.now());return}
+    showResume("Screen lock paused the sound (iPhone rule) — one tap restarts the song at the right second and resyncs both phones. Nothing was cancelled.");
+  },ms||1700);
+}
+$("resumeBtn").addEventListener("click",function(){
+  /* everything synchronous inside the tap: this is what iOS accepts */
+  hideResume();
+  var target=expectedPos();
+  if(duration>0&&target>=duration-0.5){
+    if(queue.length&&(isHost||!connected())){advanceQueue(true);return}
+    if(connected()){requestState();return}
+    intendedPlaying=false;ytCmd("pauseVideo");
+    musicStatus("Song finished while you were away. Queue is empty 🎶");
+    return;
+  }
+  intendedPlaying=true;
+  playAnchor={pos:target,at:Date.now(),playing:true};
+  ytCmd("seekTo",[target,true]);
+  unlockAudio(true);started=true;
+  setTimeout(function(){unlockAudio(false)},500);
+  if(connected()){
+    requestState(); /* partner's exact position wins */
+    setTimeout(function(){
+      if(intendedPlaying&&ytState!==1)
+        send({type:"play",t:sharedNow()+2500,p:expectedPos()+2.5});
+    },2600);
+    musicStatus("▶ Resumed — resyncing with your partner…");
+  }else{
+    musicStatus("▶ Resumed at "+fmtClock(target)+".");
+    checkResumeSoon(1900);
+  }
+  saveSession();
+});
+$("resumeDismiss").addEventListener("click",function(){
+  hideResume();
+  intendedPlaying=false;
+  playAnchor={pos:pos,at:Date.now(),playing:false};
+  ytCmd("pauseVideo");
+  saveSession();
+});
+
+/* Media Session: lock-screen / headset controls where the browser allows */
+function updateMediaSession(){
+  try{
+    if(!("mediaSession" in navigator))return;
+    if(window.MediaMetadata){
+      navigator.mediaSession.metadata=new MediaMetadata({
+        title:curTitle||"Sync Player",
+        artist:"Cycling Dashboard",
+        album:"Ride together · same song, same second"
+      });
+    }
+    navigator.mediaSession.playbackState=intendedPlaying?"playing":"paused";
+    if(navigator.mediaSession.setPositionState&&duration>0){
+      try{navigator.mediaSession.setPositionState({
+        duration:duration,playbackRate:1,
+        position:Math.min(duration,Math.max(0,pos))
+      })}catch(e){}
+    }
+  }catch(e){}
+}
+(function mediaSessionHandlers(){
+  try{
+    if(!("mediaSession" in navigator))return;
+    var ms=navigator.mediaSession;
+    function on(action,fn){try{ms.setActionHandler(action,fn)}catch(e){}}
+    on("play",function(){if(vid)startAll()});
+    on("pause",function(){send({type:"pause"})});
+    on("nexttrack",function(){advanceQueue(true)});
+    on("seekbackward",function(d){seekSynced(pos-((d&&d.seekOffset)||10))});
+    on("seekforward",function(d){seekSynced(pos+((d&&d.seekOffset)||10))});
+    on("seekto",function(d){if(d&&typeof d.seekTime==="number")seekSynced(d.seekTime)});
+  }catch(e){}
+})();
+
+/* Keep-screen-on toggle (the reliable anti-lock option) */
+function updateKeepAwakeBtn(){
+  var b=$("keepAwakeBtn");if(!b)return;
+  b.textContent=keepScreenOn?"☀ Keep screen on: ON":"☀ Keep screen on: OFF";
+  b.classList.toggle("on",keepScreenOn);
+  b.setAttribute("aria-pressed",keepScreenOn?"true":"false");
+}
+$("keepAwakeBtn").addEventListener("click",function(){
+  keepScreenOn=!keepScreenOn;
+  try{localStorage.setItem("cdKeepAwake",keepScreenOn?"1":"0")}catch(e){}
+  updateKeepAwakeBtn();
+  if(keepScreenOn){
+    requestWakeLock();
+    toast("☀ Screen will stay on — music + sync won't pause from locking");
+  }else{
+    if(!rideState.running)forceReleaseWakeLock();
+    toast("Keep screen on: OFF — lock pauses sound, auto-resync on unlock");
+  }
+  saveSession();
+});
+updateKeepAwakeBtn();
+
+/* return from lock / background / app switch */
+function onReturn(){
+  var now=Date.now();
+  if(now-lastReturnAt<800)return;
+  lastReturnAt=now;
+  layout();tickClock();updateWidgets();
+  if(wantWakeLock())requestWakeLock();
+  if(rideState.running&&(!gpsOn||(lastFixAt&&now-lastFixAt>10000))){
+    if(watchId!==null&&navigator.geolocation){
+      try{navigator.geolocation.clearWatch(watchId)}catch(e){}
+    }
+    gpsOn=false;watchId=null;lastPoint=null;startGPS();
+  }
+  if(wantRoom&&roomCode&&(!connected()||(peer&&peer.disconnected))){
+    clearTimeout(reconnectTimer);reconnectTimer=null;reconnectAttempt=0;
+    reconnectNow();
+    if(connected())setTimeout(requestState,700);
+  }else if(connected()){
+    if(!isHost)startPings();
+    setTimeout(requestState,700); /* after clock re-sync */
+  }
+  if(intendedPlaying&&vid&&userGestured){
+    var target=expectedPos();
+    if(duration>0&&target>=duration-0.5){
+      if(queue.length&&(isHost||!connected()))advanceQueue(false);
+      else if(connected())requestState();
+    }else if(ytState!==1){
+      ytCmd("seekTo",[target,true]);
+      unlockAudio(true);started=true;
+      setTimeout(function(){unlockAudio(false)},500);
+      checkResumeSoon(1800);
+    }else if(!connected()&&Math.abs(pos-target)>4){
+      ytCmd("seekTo",[target,true]); /* solo drift correction */
+    }
+  }else if(intendedPlaying&&vid){
+    checkResumeSoon(600);
+  }
+  saveSession();
+}
+document.addEventListener("visibilitychange",function(){
+  if(document.visibilityState==="hidden"){
+    saveSession(); /* save intent; deliberately do NOT pause playback */
+  }else onReturn();
+});
+window.addEventListener("pageshow",onReturn);
+window.addEventListener("online",function(){
+  toast("🌐 Back online — reconnecting + resyncing…");
+  lastReturnAt=0;onReturn();
+});
+window.addEventListener("pagehide",saveSession);
+window.addEventListener("beforeunload",saveSession);
+document.addEventListener("pointerdown",function(){
+  if(!userGestured){userGestured=true;if(wantWakeLock())requestWakeLock()}
+},true);
+
+/* restore saved session on load/reload — instead of starting cancelled */
+(function restoreSession(){
+  var raw=null;
+  try{raw=JSON.parse(localStorage.getItem("cdSessionV1")||"null")}catch(e){}
+  if(!raw)return;
+  restoringSession=true;
+  var age=Math.max(0,Date.now()-(+raw.savedAt||0));
+  var fresh=age<12*3600*1000;
+  if(Array.isArray(raw.queue)&&raw.queue.length)applyQueue({queue:raw.queue});
+  if(raw.ride&&((+raw.ride.distM||0)>0||(+raw.ride.elapsed||0)>0||raw.ride.running)){
+    distM=+raw.ride.distM||0;
+    maxKmh=+raw.ride.maxKmh||0;
+    splits=Array.isArray(raw.ride.splits)?raw.ride.splits.filter(function(sp){
+      return sp&&isFinite(sp.km)&&isFinite(sp.split)&&isFinite(sp.total);
+    }):[];
+    nextSplitM=+raw.ride.nextSplitM||1000;
+    lastSplitElapsed=+raw.ride.lastSplitElapsed||0;
+    autoPausedTotal=+raw.ride.autoPausedTotal||0;
+    autoOn=raw.ride.autoOn!==false;
+    $("autoChip").textContent=autoOn?"Auto-pause ON":"Auto-pause OFF";
+    $("autoChip").classList.toggle("off",!autoOn);
+    renderSplits();
+    var elapsed=+raw.ride.elapsed||0;
+    if(raw.ride.running&&fresh){
+      /* timer from timestamps: elapsed stays correct across lock/reload */
+      rideState.running=true;rideState.base=elapsed;
+      rideState.startedAt=Date.now()-age;manualPaused=false;
+      lastPoint=null;startGPS();requestWakeLock();
+    }else{
+      rideState.running=false;rideState.base=elapsed;rideState.startedAt=0;
+      if(raw.ride.running)manualPaused=true;
+    }
+    updateRideUI();
+  }
+  if(raw.timer&&(+raw.timer.duration||0)>0){
+    var rem=(+raw.timer.remaining||0)-(raw.timer.running?age/1000:0);
+    if(raw.timer.running&&fresh&&rem>0){
+      applyTimer({duration:+raw.timer.duration,remaining:rem,running:true,
+                  endsAt:Date.now()+rem*1000});
+    }else{
+      applyTimer({duration:+raw.timer.duration,
+                  remaining:rem>0?rem:+raw.timer.duration,
+                  running:false,endsAt:0});
+    }
+  }
+  if(raw.vid&&/^[\w-]{11}$/.test(String(raw.vid))){
+    curTitle=String(raw.title||"");
+    loadVideo(String(raw.vid),curTitle);
+    var target=Math.max(0,+raw.pos||0);
+    if(raw.playing&&fresh){
+      if(raw.anchor&&raw.anchor.playing)
+        target=Math.max(0,(+raw.anchor.pos||0)+
+          (Date.now()-(+raw.anchor.at||Date.now()))/1000);
+      intendedPlaying=true;pos=target;
+      playAnchor={pos:target,at:Date.now(),playing:true};
+      showResume("Welcome back — song, queue, room and ride were saved. One tap resumes at the right second; nothing was cancelled.");
+    }else{
+      intendedPlaying=false;pos=target;
+      playAnchor={pos:target,at:Date.now(),playing:false};
+      setTimeout(function(){ytCmd("seekTo",[target,true]);ytCmd("pauseVideo")},1600);
+      setTimeout(function(){ytCmd("seekTo",[target,true]);ytCmd("pauseVideo")},3200);
+    }
+    updateSeekUI(target);
+  }
+  if(raw.roomCode&&fresh&&/^\d{4}$/.test(String(raw.roomCode))){
+    guestWasApproved=!!raw.guestWasApproved;
+    reconnecting=true;
+    if(raw.isHost)startHost(String(raw.roomCode),false);
+    else startGuest(String(raw.roomCode));
+    connStatus("↻ Restoring your room "+raw.roomCode+" — reconnecting automatically, nothing cancelled…");
+    toast("↻ Restoring room "+raw.roomCode+" + your session");
+  }else if(raw.vid||(Array.isArray(raw.queue)&&raw.queue.length)){
+    toast("↻ Session restored — song, queue & ride are back");
+  }
+  updateWidgets();updateMediaSession();
+  if(keepScreenOn)requestWakeLock();
+  restoringSession=false;saveSession();
+})();
+setInterval(function(){saveSession();updateMediaSession()},1000);
 
 /* tap feedback */
 document.addEventListener("click",function(e){
