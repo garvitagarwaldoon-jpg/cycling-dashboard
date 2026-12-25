@@ -612,7 +612,7 @@ body.player-on.portrait #tab-ride{height:calc(var(--vh) - 262px);min-height:500p
 .preset-meta b{display:block;font-size:17px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .preset-meta span{display:block;color:var(--mut);font-weight:600;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .preset-card button{flex:none;border-radius:99px;padding:10px 16px;min-height:44px;font-size:15px}
-#queuePanel .load-2000{width:100%;margin-bottom:10px;border-radius:14px;font-size:16px;padding:12px}
+#queuePanel .load-2000,#queuePanel .load-babbu{width:100%;margin-bottom:10px;border-radius:14px;font-size:16px;padding:12px}
 body.landscape.short .preset-card{padding:7px 10px}
 body.landscape.short .preset-meta b{font-size:15px}
 body.landscape.short .preset-card button{min-height:38px;padding:7px 13px;font-size:14px}
@@ -822,6 +822,10 @@ body.landscape.short .note-small{font-size:11.5px}
         <div class="preset-meta"><b>🎵 2000 playlist</b><span>30 songs · playlist order</span></div>
         <button class="main load-2000" aria-label="Load the 2000 playlist into the music queue">Load queue · 30</button>
       </div>
+      <div class="preset-card">
+        <div class="preset-meta"><b>🎵 Babbu Maan</b><span>20 top songs · queue order</span></div>
+        <button class="main load-babbu" aria-label="Load the Babbu Maan top songs into the music queue">Load queue · 20</button>
+      </div>
       <details class="card">
         <summary>Search not working? Add a YouTube API key</summary>
         <small>Saved on this phone only.</small>
@@ -967,6 +971,7 @@ body.landscape.short .note-small{font-size:11.5px}
     <div class="panel" style="width:min(560px,100%)">
       <div class="panel-head"><b>🎵 Up next</b><button id="queueClose">Close</button></div>
       <button class="main load-2000" aria-label="Load the 2000 playlist into the music queue">🎵 Load '2000' playlist · 30 songs</button>
+      <button class="main load-babbu" aria-label="Load the Babbu Maan top songs into the music queue">🎵 Load Babbu Maan · 20 top songs</button>
       <div id="queueList"></div>
       <small style="display:block;margin-top:10px">Type a song above and tap “＋ Add to queue”. The next song starts automatically on both phones when the current one ends.</small>
     </div>
@@ -2478,6 +2483,22 @@ document.querySelectorAll(".load-2000").forEach(function(b){
     syncQueue();
     musicStatus("2000 loaded — 30 songs in the queue on both phones, in playlist order. Tap ⏭ Skip to start with Kun Faya Kun.");
     toast("🎵 2000 playlist loaded · 30 songs queued");
+  });
+});
+
+
+/* ===== preset queue: Babbu Maan top songs (20 tracks).
+   Same pattern as 2000: names sync to both phones, resolved to YouTube by name. ===== */
+var PLAYLIST_BABBU=["Mittran Di Chhatri","Saaun Di Jhadi","Shounk Hathiyaraan Da","Pakki Kanak","Kabza","Mere Dil Wich","Mehfil Mitraan Di","Dil Tan Pagal Hai","Touch Wood","Pind Pehra Lagda","Gypsy Kali","Tralla","Challa","Chan Chandni","Tupka Tupka","Tu Meri Miss India","Ohi Chann Ohi Raataan","Mera Gham","Singh Better Than King","Hashar"];
+document.querySelectorAll(".load-babbu").forEach(function(b){
+  b.addEventListener("click",function(){
+    unlockAudio(false);
+    queue=PLAYLIST_BABBU.map(function(t){
+      return {id:"",q:t+" Babbu Maan",title:t+" — Babbu Maan"};
+    });
+    syncQueue();
+    musicStatus("Babbu Maan loaded — 20 top songs in the queue on both phones. Tap ⏭ Skip to start with Mittran Di Chhatri.");
+    toast("🎵 Babbu Maan loaded · 20 songs queued");
   });
 });
 
